@@ -114,6 +114,26 @@ graph TD
 
 配置可随时通过右上角设置按钮修改。
 
+#### 模型兼容性说明
+
+GYcore 的 Agent 执行依赖 LLM 正确输出 JSON 决策和 `<|tool_use|>` 工具调用格式，不同模型对这套约定的遵循程度有差异：
+
+| 模型 | 兼容性 | 说明 |
+| ---- | ------ | ---- |
+| GPT-4o / GPT-4o-mini / GPT-4 Turbo | 优秀 | 原生 function calling，输出稳定规范，中文指令遵循准确 |
+| O3 / O1 / O1-mini (OpenAI Reasoning) | 优秀 | 深度推理模型，reasoning_content 字段自动映射，工具调用与普通 GPT 系列一致 |
+| Gemini 2.0 Pro / 1.5 Pro / 1.5 Flash | 优秀 | 原生 tool calling 支持，JSON 格式输出规范，长上下文能力强 |
+| deepseek-reasoner / deepseek-r1 | 优秀 | 原生支持 tool_call，reasoning_content 独立输出，格式稳定 |
+| deepseek-chat / deepseek-flash | 优秀 | 指令遵循强，JSON 和工具调用格式正确 |
+| qwen-plus / qwen-max / qwen-turbo | 良好 | 遵循规范，偶有 markdown 污染可自动修复 |
+| Kimi (moonshot-v1-8k / 32k / 128k) | 良好 | Moonshot AI 出品，中文理解强，长上下文（128k）适合大任务；工具调用基本遵循规范 |
+| MiniMAX (abab6.5s / 6.5c / 6.5t) | 良好 | 中文模型，对 JSON 和 tool_use 格式遵循良好，偶有格式偏差可自愈 |
+| glm-4.6-air / glm-4.5-air | 良好 | **架构特殊**——thinking 里放完整推理和工具调用，content 只给精简回答。GYcore 已适配联合检测 thinking+content，工具调用可正常工作 |
+| glm-4 / glm-4-plus / glm-4-flash | 良好 | 同上，thinking/content 分离 |
+| 本地 Ollama / Llama / Qwen2.5 | 中等 | 部分模型对中文长指令遵循较弱，JSON 输出偶有格式偏差，内置自愈层会自动修复 |
+
+**关于智谱 GLM-4.6-air**：该模型采用 "thinking (reasoning) + content" 双通道输出架构。模型经常把完整的 `<|tool_use|>` JSON 写在 thinking 里，content 只输出自然语言描述。这不是模型"不理解工具"，而是它的思维链生成方式和其他模型不同。GYcore 已在 `streamDecisionWithTools` 中对 thinking 和 content 做了联合检测，无论模型把工具调用放在哪个通道都能正确捕获。如果在使用智谱模型时遇到工具不触发、不输出 JSON 决策等现象，日志中会看到 `tool_round=X 自然语言检测到 web_fetch 意图` 或 `非 JSON 决策，追加强制提示重试` 等自愈行为，属于正常适配流程。
+
 ### 3. 启动工作容器
 
 GYcore 的 Agent 在 Docker / Podman 容器中执行命令。首次使用需要构建工作容器：
