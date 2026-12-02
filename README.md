@@ -29,6 +29,7 @@ GYcore 是一个跨平台（Linux / Windows）桌面应用，让 AI Agent 在容
 
 - [与兄弟项目的关系](#与兄弟项目的关系)
 - [核心特性](#核心特性)
+- [多Agent架构](#多agent架构)
 - [快速开始](#快速开始)
 - [使用指南](#使用指南)
 - [Skills 专家指令集](#skills-专家指令集)
@@ -85,6 +86,189 @@ graph TD
 - **跨平台桌面**：Linux (Waybar 图标自安装)、Windows (任务栏图标) 双端 UI 与打包
 - **安全边界**：Agent 被限定在 IT / 网络安全领域，非技术话题主动拒绝；命令输出和上下文按 token 截断，避免推理循环失控
 - **Skills 专家指令集**：可独立启停的专家级 Prompt 包——仓库 `Skills/` 目录自带 SQL 注入、RustScan 2 个实战级 skill，可一键导入/导出/自定义
+
+## 多Agent架构
+
+#### 总体架构图
+```mermaid
+graph TB
+    subgraph Main[main.go - Wails 应用入口]
+        ORCH[multi_agent.Orchestrator]
+        MAIN_DEP[server.NewMultiAgentRuntimeDeps]
+    end
+
+    subgraph Bridge[适配层 server/multi_agent_adapter.go]
+        AD_LLM[llmRuntimeAdapter]
+        AD_EXEC[execRuntimeAdapter]
+    end
+
+    subgraph Legacy[旧架构 - server/missionservice.go]
+        LLMSVC[llmStream.ChatStream]
+        EXEC[exec / ExecStreaming]
+    end
+
+    subgraph Core[核心包 server/multi_agent - 15 个源文件]
+        EB[EventBus - 消息路由中枢]
+        REG[AgentRegistry - 工厂创建]
+        LC[AgentLifecycleManager - 状态机]
+        RM[RetryManager - 重试/降级]
+        WS[Workspace - 跨OS路径映射]
+    end
+
+    subgraph Agents[五类核心 Agent]
+        TA[TaskAnalyst<br/>仅拆解]
+        TD[TaskDispatcher<br/>仅路由]
+        WK[WorkerAgent<br/>专项执行]
+        OB[ObserverAgent<br/>全局监控]
+        RA[ReportAgent<br/>聚合报告]
+    end
+
+    subgraph Workers[13 类专项 Worker]
+        direction LR
+        W1[NetworkScan]
+        W2[PortScan]
+        W3[WebAnalyst]
+        W4[VulnAssess]
+        W5[ReverseEng]
+        W6[PassCrack]
+        W7[WiFiAudit]
+        W8[BT/IoT/Mobile/Cloud...]
+    end
+
+    subgraph Executor[执行器层]
+        LEX[LLMBackedExecutor<br/>多轮 LLM + 工具调用]
+        Demo[DemoExecutors<br/>端口扫描/Web分析/漏洞评估]
+    end
+
+    subgraph Report[子任务报告路径]
+        Linux["Linux: /tmp/GYcore/work/[任务名]/小任务总结/xxx.md"]
+        Win["Windows: C:\\User\\[当前用户]\\.GYcore\\work\\[任务名]\\小任务总结\\xxx.md"]
+        And["Android: /sdcard/GYcore/work/[任务名]/小任务总结/xxx.md"]
+    end
+
+    ORCH -->|SetDeps| MAIN_DEP
+    MAIN_DEP --> AD_LLM
+    MAIN_DEP --> AD_EXEC
+    AD_LLM --> LLMSVC
+    AD_EXEC --> EXEC
+
+    ORCH --> EB
+    ORCH --> REG
+    ORCH --> LC
+    ORCH --> RM
+
+    EB --> TA
+    EB --> TD
+    EB --> OB
+    EB --> RA
+    EB --> WK
+
+    TA -->|MsgRouteTask| TD
+    TD -->|MsgExecuteTask| WK
+    WK -->|MsgObserveStatus| OB
+    OB -->|MsgTaskProgress| TA
+    OB -->|MsgTaskComplete| RA
+    RA -->|写总报告| Report
+
+    WK --> Workers
+    WK --> LEX
+    WK --> Demo
+    LEX -->|LLM 驱动| LLMSVC
+    LEX -->|工具执行| EXEC
+    LEX -->|writeSubTaskReport| Report
+
+    style Main fill:#4a90d9,color:#fff
+    style Bridge fill:#9d5bd0,color:#fff
+    style Legacy fill:#888,color:#eee
+    style Core fill:#2ecc71,color:#fff
+    style Agents fill:#e74c3c,color:#fff
+    style Workers fill:#f39c12,color:#fff
+    style Executor fill:#1abc9c,color:#fff
+    style Report fill:#34495e,color:#ecf0f1
+```
+
+#### 子任务执行流程
+
+```mermaid
+sequenceDiagram
+    participant U as 用户/前端
+    participant O as Orchestrator
+    participant TA as TaskAnalyst
+    participant TD as TaskDispatcher
+    participant WK as WorkerAgent
+    participant LLM as LLMBackedExecutor
+    participant EB as EventBus
+    participant OB as ObserverAgent
+    participant RA as ReportAgent
+
+    U->>O: SubmitTask(rawTask)
+    O->>EB: Publish MsgAnalyzeTask
+    EB->>TA: 路由到 TaskAnalyst
+    TA->>TA: 启发式拆解 → AnalyzedTask(SubTask清单 + TaskScope)
+    TA->>EB: Publish MsgRouteTask
+    EB->>TD: 路由到 TaskDispatcher
+    TD->>TD: 能力匹配 + 负载均衡 + 懒创建 Worker
+    loop 每个 SubTask
+        TD->>EB: Publish MsgExecuteTask
+        EB->>WK: 路由到对应 WorkerAgent
+        WK->>WK: 状态 Running
+        WK->>LLM: Execute(subTask, scope, workspace)
+        loop 多轮执行 (最多 5 步)
+            LLM->>LLM: 构造 system + user prompt
+            LLM->>LLM: ChatStream 多轮对话
+            alt 模型输出 <tool>...</tool>
+                LLM->>LLM: 解析工具命令
+                LLM->>LLM: Exec(command, timeout)
+                LLM->>LLM: 将 stdout/stderr 喂回 LLM
+            end
+            LLM->>LLM: 从正文提取 Findings
+        end
+        LLM-->>WK: WorkerResult(Content + Findings)
+        WK->>WK: writeSubTaskReport(ws, subTask, result)
+        Note over WK: 写入固定路径 Markdown
+        WK->>EB: Publish MsgTaskProgress (进度100%)
+        WK->>EB: Publish MsgObserveStatus (主动唤醒)
+        WK->>WK: SleepAfterCompletion(ctx) 自动休眠
+        EB->>OB: 路由
+        OB->>OB: 更新快照 + 状态校验
+    end
+    OB->>EB: Publish MsgTaskComplete (全量完成)
+    EB->>RA: 路由到 ReportAgent
+    RA->>RA: 聚合所有 /小任务总结/*.md
+    RA->>RA: 生成完整渗透测试总报告
+    RA-->>U: 返回总报告路径 + 摘要
+```
+
+#### 工作空间目录结构
+
+```mermaid
+graph TD
+    subgraph Linux
+        L1["/tmp/GYcore/work/[任务名称]/"]
+        L2["  ├── scope.json"]
+        L3["  ├── 小任务总结/"]
+        L4["  │   ├── network_discovery-xxx.md"]
+        L5["  │   ├── port_scan-xxx.md"]
+        L6["  │   ├── vuln_assess-xxx.md"]
+        L7["  │   └── ... (各 Worker 按 SubTaskID 独立)"]
+        L8["  └── 总报告/"]
+        L9["      └── full_report.md"]
+    end
+
+    subgraph Windows
+        W1["C:\\User\\[当前用户]\\.GYcore\\work\\[任务名称]/"]
+        W2["  └── (结构同 Linux)"]
+    end
+
+    subgraph Android
+        A1["/sdcard/GYcore/work/[任务名称]/"]
+        A2["  └── (结构同 Linux)"]
+    end
+
+    style Linux fill:#1a1a2e,color:#eee
+    style Windows fill:#0078d4,color:#fff
+    style Android fill:#3ddc84,color:#000
+```
 
 ***
 
