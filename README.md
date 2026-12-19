@@ -307,46 +307,6 @@ gycore at del all          # 删除全部渗透任务的历史记录
 
 `at` 任务执行期间使用热加载配置服务：每次读取配置前检测 `config.toml` 的修改时间，文件变更则自动重新加载，无需重启进程。修改模型、危险命令白名单等配置后立即生效。
 
-### 构建（多平台多架构）
-
-CLI 源码位于 `GYcore-cli/`，依赖 Go 1.21+，唯一第三方依赖 `github.com/BurntSushi/toml`（已 vendor）。
-
-```bash
-# 构建当前平台（产物 bin/gycore）
-make build
-
-# 构建全部平台（产物位于 bin/，命名为 gycore-<os>-<arch>[.exe]）
-make build-all
-
-# 按平台构建
-make build-linux     # linux × amd64 / arm64 / 386 / arm32
-make build-windows   # windows × amd64 / arm64 / 386（自动嵌入图标资源）
-make build-darwin    # darwin × amd64 / arm64
-make build-bsd       # freebsd / openbsd / netbsd × amd64 / arm64 / 386 / arm32
-make build-termux    # termux × arm64 / arm32（基于 linux 静态构建，按 termux 命名）
-
-# 仅生成 Windows 图标资源文件（rsrc，产物 rsrc_windows_*.syso）
-make winres
-
-# 单元测试
-make test
-
-# 静态检查
-make vet
-```
-
-产物命名与 `gycore update` 的资产匹配规则一致，可直接作为 GitHub Releases 资产上传；`arm32` 使用 `GOARCH=arm GOARM=7` 交叉编译，全部目标统一 `CGO_ENABLED=0`。
-
-Windows 版本通过 rsrc 将 `build/windows/icon.ico` 编译为 `rsrc_windows_386.syso` / `rsrc_windows_amd64.syso` / `rsrc_windows_arm64.syso` 并嵌入 exe 的 `.rsrc` 资源节，使 Windows 资源管理器、任务栏与快捷方式显示 GYcore 图标。`make build-windows` 与 `make build-all` 会自动执行 `make winres`；本机未安装 `rsrc` 时自动执行 `go install github.com/akavel/rsrc@latest`。
-
-直接编译：
-
-```bash
-go build -o gycore .
-```
-
-在 Windows 上直接编译需先执行 `make winres`（或手动执行 `go install github.com/akavel/rsrc@latest` 后生成 `.syso`），否则不会嵌入图标。
-
 ### 项目结构
 
 ```
